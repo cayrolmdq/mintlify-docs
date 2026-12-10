@@ -27,7 +27,8 @@
         "pages": [
           "comercios",
           "programa-de-fidelizacion",
-          "analitica-de-clientes"
+          "analitica-de-clientes",
+          "conectar-claude"
         ]
       },
       {
@@ -36,25 +37,9 @@
           "mcp"
         ]
       }
-    ],
-    "global": {
-      "anchors": [
-        {
-          "anchor": "API interactiva (Swagger)",
-          "href": "https://api.orcrumb.com/api-docs",
-          "icon": "code"
-        }
-      ]
-    }
+    ]
   },
   "logo": "/logo/gastuki.png",
-  "navbar": {
-    "primary": {
-      "type": "button",
-      "label": "API interactiva",
-      "href": "https://api.orcrumb.com/api-docs"
-    }
-  },
   "contextual": {
     "options": [
       "copy",
