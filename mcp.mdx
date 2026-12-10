@@ -1,44 +1,40 @@
 ---
 title: "MCP (Model Context Protocol)"
-description: "Servidor MCP de Gastuki para que agentes de IA lean los datos de un comercio vía OAuth: scopes, herramientas y períodos."
+description: "Servidor MCP v2 de Gastuki para agentes de IA: OAuth, scopes, las 14 herramientas de lectura y escritura, idempotencia, contrato de errores y límites."
 ---
 
-Gastuki expone un **servidor MCP** que permite a agentes de IA (como Claude
-Desktop o Claude Web) lean datos de Gastuki de forma segura. Expone una única
-superficie, **`/mcp/merchant`**, con herramientas de **analítica de negocio** para
-el **comercio** (clientes, ventas, fidelización, ruleta, cupones).
+Gastuki expone un **servidor MCP** para que agentes de IA (como Claude) consulten y
+administren un comercio de forma segura. Hay una única superficie,
+**`https://api.gastuki.ai/mcp/merchant`**, con **14 herramientas**: 8 de lectura
+(analítica, clientes y plan) y 6 de escritura (sellos, canjes, cupones y programas
+de sellos).
 
 <Note>
-  El servidor es **stateless y de solo lectura**: cada request crea una instancia
-  nueva del servidor MCP. La comunicación es JSON-RPC 2.0 sobre HTTP (transporte
-  Streamable HTTP). Los métodos `GET`/`DELETE` sobre este endpoint devuelven
-  `405 Method Not Allowed`.
+  Si sos un comercio y querés usarlo desde Claude, mirá la guía
+  [Conectá Gastuki a Claude](/conectar-claude). Esta página es la referencia técnica.
 </Note>
 
-## 1. Para qué sirve y quién lo usa
+<Note>
+  El servidor es **stateless**: cada request crea una instancia nueva. La
+  comunicación es JSON-RPC 2.0 sobre HTTP (transporte Streamable HTTP, solo `POST`).
+  `GET` y `DELETE` sobre este endpoint devuelven `405 Method Not Allowed`.
+</Note>
 
-El MCP permite que un **comercio** "converse" con sus datos desde un cliente de
-IA: puede preguntar *"¿cómo vengo este mes?"*, *"¿quiénes son mis mejores
-clientes?"* o *"¿qué clientes dejaron de venir?"* y el agente responde llamando a
-las herramientas del servidor.
+## 1. Autorización OAuth 2.1
 
-El login se delega a la web app de Gastuki: el usuario nunca ingresa credenciales
+El servidor está protegido por **OAuth 2.1 con Authorization Code + PKCE**. La
+aprobación se hace en la web app de Gastuki; el usuario nunca ingresa credenciales
 en el cliente de IA.
-
-## 2. Flujo de autorización OAuth 2.1
-
-El servidor MCP está protegido por **OAuth 2.1 con Authorization Code + PKCE**.
-La aprobación (consent) se hace en la web app de Gastuki.
 
 ```
 Cliente MCP (Claude)
-  1. descubre metadata OAuth (/.well-known/oauth-authorization-server)
+  1. descubre la metadata OAuth (/.well-known/oauth-authorization-server)
   2. se registra dinámicamente (/register) → client_id
-  3. inicia autorización (GET /authorize?...&code_challenge=...)
+  3. inicia la autorización (GET /authorize?...&code_challenge=...)
          ↓ (el backend "estaciona" el pedido y redirige al navegador)
 Web App (pantalla de consentimiento)
   4. asegura que el usuario esté logueado
-  5. muestra la app y los scopes solicitados
+  5. muestra el sitio al que se vuelve y las casillas de permisos
   6. el usuario aprueba o rechaza
          ↓ (el backend genera un código de un solo uso)
 Cliente MCP
@@ -47,60 +43,114 @@ Cliente MCP
 ```
 
 **Tokens:**
-- **Access token**: JWT firmado (HS256) con `sub` (usuario), `client_id`, `scope`,
-  `aud` (recurso) y `exp`. Vigencia por defecto: 1 hora.
-- **Refresh token**: opaco, rotado en cada refresco, revocable. Vigencia por
+- **Access token**: JWT firmado con `sub` (usuario), `client_id`, `scope`, `aud`
+  (recurso) y `exp`. Vigencia por defecto: 1 hora.
+- **Refresh token**: opaco, rotado en cada refresco y revocable. Vigencia por
   defecto: 30 días.
 
-**Modo de compatibilidad:** si el servidor de autorización OAuth no está
-configurado (faltan las variables de entorno), los endpoints MCP validan
-directamente un JWT de Supabase (comportamiento v1) y **no** se aplica el control
-por scopes.
+Solo se aceptan tokens emitidos por este servidor de autorización. Un token de
+Supabase **no** sirve. Sin token, o con uno inválido o vencido, el endpoint
+responde `401` con un header `WWW-Authenticate` que apunta a la metadata del
+recurso protegido.
 
-## 3. Scopes (permisos)
+### Si OAuth no está configurado: 503
 
-Todos los scopes de v1 son de **solo lectura**:
+Si el servidor de autorización no está configurado en el entorno, el endpoint
+**no autentica a nadie** y responde:
 
-| Scope | Audiencia | Permite |
-|-------|-----------|---------|
-| `merchant:read` | comercio | Acceso base a `/mcp/merchant` (perfil/config del comercio) |
-| `merchant:reports:read` | comercio | Reportes y analítica de clientes (habilita las herramientas de reporte) |
+```http
+HTTP/1.1 503 Service Unavailable
+```
 
-Un token sin el scope requerido por una herramienta recibe un error MCP limpio
-(no un 500). El endpoint además resuelve qué comercio administra el usuario y
-acota todas las consultas a ese comercio.
+```json
+{
+  "jsonrpc": "2.0",
+  "error": {
+    "code": -32603,
+    "message": "The MCP endpoint is not available right now.",
+    "data": { "reason": "mcp_oauth_not_configured" }
+  },
+  "id": null
+}
+```
 
-## 4. Herramientas de comercio
+El resto de la API sigue funcionando. No existe ningún modo de compatibilidad ni
+fallback a otro tipo de token.
 
-Requieren `merchant:reports:read` (salvo los recursos de perfil/config, que usan
-`merchant:read`). Casi todas aceptan un parámetro **`period`** (ver sección 5).
+## 2. Scopes (permisos)
 
-| Herramienta | Período | Parámetros extra | Devuelve |
+El usuario elige los scopes en la pantalla de consentimiento. Solo se otorga lo
+que marca.
+
+| Scope | Marcado por defecto | Quién puede otorgarlo | Habilita |
+|-------|:-------------------:|-----------------------|----------|
+| `merchant:read` | Sí (obligatorio) | Dueño y administradores | Acceso base al endpoint y a los recursos `merchant://profile` y `merchant://config` |
+| `merchant:reports:read` | Sí | Dueño y administradores | Las 8 herramientas de lectura y los prompts |
+| `merchant:write` | No | Solo el dueño | Las 6 herramientas de escritura |
+
+- Un token sin `merchant:read` recibe `403`.
+- Una herramienta llamada sin su scope devuelve el error `insufficient_scope`
+  (no un 500). Las herramientas de escritura **ni siquiera aparecen** en
+  `tools/list` si el token no tiene `merchant:write`.
+- Las herramientas de escritura exigen además que el usuario sea el **dueño**, y
+  se verifica en cada llamada: si el rol cambia después del consentimiento, se
+  respeta. Un administrador recibe `owner_required`.
+- El endpoint resuelve el comercio del usuario y acota todo a ese comercio. Si el
+  usuario está asociado a más de uno, responde `403` con
+  `data.reason: "multiple_merchants"` (no elige uno por su cuenta).
+
+## 3. Herramientas
+
+Todas las herramientas devuelven `structuredContent` conforme a su `outputSchema`
+(sección 6). Las de lectura llevan la anotación `readOnlyHint: true`.
+
+### Lectura (scope `merchant:reports:read`)
+
+Las herramientas con período aceptan los parámetros de la sección 4.
+
+| Herramienta | Período | Parámetros extra | Qué hace |
 |-------------|:------:|------------------|----------|
-| `get_business_overview` | ✅ | — | KPIs del negocio: clientes activos (nuevos/recurrentes), cupones activos, ingresos, ticket promedio, tasa de retorno, con variación vs. período anterior |
-| `get_customers_report` | ✅ | — | Clientes únicos/nuevos/recurrentes, top por gasto/visitas, segmentación |
-| `get_customers_insights` | — | — | Recomendaciones listas: mejor día de ventas, clientes en riesgo, tasa de retorno, crecimiento reciente |
-| `get_sales_report` | ✅ | — | Evolución de ventas semana a semana (clientes, ingresos, transacciones) |
-| `get_loyalty_report` | ✅ | `programId` (opcional) | Performance de programas de sellos: clientes activos, sellos otorgados/completados, top por sellos |
-| `get_coupons_report` | ✅ | `status` (opcional) | Performance de cupones: por cupón (código, vigencia, estado, canjes, tasa de uso) |
-| `get_happy_moments_report` | ✅ | — | Performance de la ruleta: giros, ganadores/perdedores, win rate, premio más entregado, stock por premio |
-| `get_qr_acquisition_report` | ✅ | — | Engagement por QR de fidelidad: canjes por lote, clientes únicos |
-| `get_customers_to_recover` | — | `inactiveDays` (1–365, def. 30), `limit` (1–100, def. 20) | Clientes sin compra hace N días, ordenados por recencia |
-| `get_operations_review` | — | `daysAhead` (1–90, def. 7) | Checklist operativo: premios con poco stock, cupones/programas por vencer, promos activas |
+| `gastuki_business_overview` | Sí | — | KPIs de fidelización del período: cupones activos, canjes, clientes únicos y sellos otorgados |
+| `gastuki_loyalty_report` | Sí | `programId` (opcional) | Rendimiento de los programas de sellos: clientes activos, sellos otorgados y premios canjeados por programa, y top 10 de clientes |
+| `gastuki_coupons_report` | Sí | `status` (opcional), `cursor` | Rendimiento de cada cupón: código, vigencia, estado, canjes y tasa de uso. 25 por página |
+| `gastuki_qr_acquisition_report` | Sí | — | Canjes y clientes únicos por lote de QR, del más al menos efectivo |
+| `gastuki_customers_to_recover` | No | `inactiveDays` (1–365, def. 30), `limit` (1–100, def. 20), `cursor` | Clientes que dejaron de interactuar, del que se fue hace menos al que se fue hace más. Solo expone los últimos 4 dígitos del teléfono |
+| `gastuki_operations_review` | No | `daysAhead` (1–90, def. 7) | Checklist operativo: cupones cerca de su tope de canjes, promociones por vencer y cantidad de promociones activas. Hasta 20 ítems por lista |
+| `gastuki_customers_search` | No | `query` (2–100 caracteres, obligatorio), `limit` (1–10, def. 5), `cursor` | Busca clientes por nombre o por los últimos dígitos del teléfono y devuelve su `contactId` y el saldo de sellos por programa. Nunca crea clientes |
+| `gastuki_plan_usage` | No | — | Plan actual, sus límites y el uso: programas activos, links de ruleta, sorteos, administradores y créditos de WhatsApp |
 
-<Note>
-  El servidor también puede ofrecer **prompts** (planes de crecimiento semanal,
-  recupero de clientes, revisión diaria) y **recursos** (`merchant://profile`,
-  `merchant://config`) que combinan estas herramientas.
-</Note>
+### Escritura (scope `merchant:write` y usuario dueño)
 
-## 5. Períodos y rangos de fechas
+Las herramientas de escritura solo existen si el token tiene `merchant:write`.
+Gastuki puede apagarlas temporalmente del lado del servidor, y en ese caso
+desaparecen de `tools/list`.
 
-Las herramientas de comercio comparten un parámetro `period` unificado y
-consciente de la zona horaria:
+| Herramienta | Qué hace | `idempotencyKey` | Notas |
+|-------------|----------|:----------------:|-------|
+| `gastuki_stamps_grant` | Otorga de 1 a 10 sellos (def. 1) a un cliente, por `contactId` o por `phone` (exactamente uno; con `phone` crea el cliente si es nuevo) | Obligatoria | Máximo 10 sellos por cliente por día. Envía un WhatsApp al cliente y consume 1 crédito del comercio. `programId` solo hace falta si hay más de un programa activo |
+| `gastuki_reward_redeem` | Canjea un premio o cupón por su código | Obligatoria | No se puede deshacer. Con `phone` canjea cupones compartidos; si el código tiene varios titulares falla con `contact_required` |
+| `gastuki_coupon_create` | Crea un cupón compartido (mismo código para todos) | Obligatoria | Nace activo. Sin `code` se genera uno. Las fechas son `YYYY-MM-DD` en calendario de Argentina |
+| `gastuki_coupon_update` | Edita descripción, vencimiento o tope de canjes, y/o pausa o reactiva el cupón (`status`) | No | Enviá al menos un campo. `validUntil` y `maxRedemptions` aceptan `null` para quitarlos. No edita cupones emitidos como premio |
+| `gastuki_stamp_program_create` | Crea un programa de sellos (`name`, `stampsRequired` de 2 a 10, `rewardName`) | Obligatoria | Nace activo. El plan limita los programas activos a la vez (`plan_limit_reached`) |
+| `gastuki_stamp_program_update` | Edita un programa y/o lo pausa o reactiva (`status`) | No | Enviá al menos un campo. Reactivar aplica el límite del plan. No archiva |
 
-| Valor | Significado |
-|-------|-------------|
+Anotaciones MCP: las de escritura llevan `readOnlyHint: false` e
+`idempotentHint: true`. `gastuki_reward_redeem`, `gastuki_coupon_update` y
+`gastuki_stamp_program_update` además llevan `destructiveHint: true`.
+
+### Prompts y recursos
+
+Con `merchant:reports:read` el servidor ofrece tres **prompts** en español:
+`weekly_growth_plan` (plan semanal), `customer_recovery_plan` (recupero de
+clientes) y `daily_review` (qué revisar hoy). También expone los **recursos**
+`merchant://profile` y `merchant://config`.
+
+## 4. Períodos y rangos de fechas
+
+Las herramientas de reporte con período comparten estos parámetros:
+
+| Valor de `period` | Significado |
+|-------------------|-------------|
 | `today` | Desde el inicio de hoy hasta ahora |
 | `this_week` | Desde el lunes de esta semana |
 | `this_month` | Desde el 1° de este mes (valor por defecto) |
@@ -110,44 +160,132 @@ consciente de la zona horaria:
 | `custom` | Requiere `from` y `to` en formato `YYYY-MM-DD` |
 
 **Reglas para `custom`:** `from` ≤ `to` y el rango **no puede superar 90 días**.
-Las fechas se interpretan en zona local (calendario del comercio), no en UTC.
+Las fechas se interpretan en el calendario del comercio, no en UTC. La respuesta
+incluye el rango efectivo en `period: { from, to }`.
 
-Cada herramienta devuelve el rango efectivo en `period: { from, to }` para que el
-cliente pueda reconstruir exactamente el intervalo consultado.
+## 5. Idempotencia
 
-## 6. Endpoints y autenticación
+Las herramientas de escritura que no son naturalmente idempotentes
+(`gastuki_stamps_grant`, `gastuki_reward_redeem`, `gastuki_coupon_create` y
+`gastuki_stamp_program_create`) exigen el argumento **`idempotencyKey`**: un
+string de 8 a 128 caracteres con letras, números, `_` o `-`. Generá un UUID nuevo
+por cada acción distinta y reutilizalo **solo** para reintentar esa misma acción.
+
+Cómo funciona, por combinación de comercio, herramienta y clave (vigencia: 24
+horas):
+
+| Situación | Resultado |
+|-----------|-----------|
+| Primera llamada con la clave | Se ejecuta, y el resultado exitoso se guarda |
+| Misma clave y mismos argumentos, ya completada | Devuelve el resultado guardado con `replayed: true`, sin volver a ejecutar |
+| Misma clave y argumentos distintos | Error `idempotency_key_reused` |
+| Misma clave mientras la primera sigue en curso | Error `idempotency_in_progress` (reintentable) |
+| La llamada falla | La clave se libera y se puede reintentar. Los errores nunca se guardan |
+| No se puede garantizar la idempotencia | Error `write_unavailable`: la escritura **no** se ejecuta |
+
+El orden de las claves del objeto de argumentos no importa para detectar si dos
+llamadas son iguales. Las respuestas exitosas de escritura incluyen `replayed`
+(`false` en la ejecución original).
+
+## 6. Contrato de errores y `outputSchema`
+
+### `outputSchema`
+
+Cada herramienta publica su `outputSchema`. Como el mismo `structuredContent`
+puede ser un éxito o un error, los campos de éxito se publican como opcionales
+junto al sobre de error. El campo `success` indica cuál es. Un resultado
+exitoso siempre trae `success: true`.
+
+### Errores de herramienta
+
+Un error de herramienta es una respuesta MCP con `isError: true`. El mismo JSON
+va en `structuredContent` y en el bloque de texto:
+
+```json
+{
+  "success": false,
+  "error": {
+    "code": "plan_limit_reached",
+    "message": "…",
+    "retryable": false,
+    "details": {}
+  },
+  "callId": "b3f1c0de-…"
+}
+```
+
+- `code`: código estable, pensado para que un agente decida qué hacer.
+- `message`: texto en español pensado para mostrarse al usuario.
+- `retryable`: si tiene sentido reintentar la misma llamada.
+- `details`: datos extra del error (por ejemplo `requiredScope` o `reason`).
+- `callId`: identificador de la llamada. Pasalo a soporte si hace falta.
+
+Los fallos inesperados siempre se muestran como `internal_error` con el `callId`;
+nunca se filtra el detalle interno.
+
+| Código | Cuándo ocurre |
+|--------|---------------|
+| `invalid_input` | Faltan o sobran datos en los argumentos |
+| `tool_renamed` | Se llamó a un nombre viejo (sin prefijo `gastuki_`); `details.newName` trae el nombre nuevo |
+| `insufficient_scope` | El token no tiene el scope que pide la herramienta (`details.requiredScope`) |
+| `owner_required` | Una escritura de alguien que no es el dueño |
+| `not_found` | El cupón, programa o cliente no existe en este comercio |
+| `contact_required` | El código de canje tiene varios titulares: falta el cliente |
+| `reward_rejected` | El canje fue rechazado (ya usado, vencido, sin stock…); el motivo viene en `details.reason` |
+| `program_required` / `program_not_active` / `program_expired` | Problemas con el programa de sellos al sellar |
+| `daily_stamp_limit_reached` | El cliente ya llegó al máximo de sellos por día |
+| `duplicate_code` / `reserved_code_format` | El código de cupón ya existe o tiene un formato reservado |
+| `unique_coupon_not_editable` | Los cupones emitidos como premio no se editan |
+| `coupon_expired` | El cupón venció: extendé el vencimiento antes de reactivarlo |
+| `plan_limit_reached` | El plan no permite más programas activos |
+| `invalid_stamps_required` | `stampsRequired` fuera de rango |
+| `template_required` | Falta el premio del programa |
+| `invalid_status_transition` | El cambio de estado pedido no es válido |
+| `idempotency_key_reused` | La clave ya se usó para otra operación |
+| `idempotency_in_progress` | La primera llamada con esa clave sigue en curso (reintentable) |
+| `write_unavailable` | Las escrituras no están disponibles ahora (reintentable) |
+| `internal_error` | Falla inesperada de nuestro lado (reintentable) |
+
+### Errores a nivel HTTP / JSON-RPC
+
+| Estado | Causa |
+|--------|-------|
+| `401` | Falta el token o es inválido o está vencido (con `WWW-Authenticate`) |
+| `403` | El token no tiene `merchant:read`, el usuario no tiene comercio o tiene más de uno |
+| `405` | `GET` o `DELETE` sobre el endpoint |
+| `429` | Límite de requests por minuto superado (con `Retry-After`) |
+| `503` | OAuth no configurado (sección 1) |
+
+## 7. Endpoints
 
 **Endpoint MCP:**
+
 | Método | Ruta | Descripción |
 |--------|------|-------------|
-| `POST` | `/mcp/merchant` | Herramientas de comercio (JSON-RPC) |
+| `POST` | `/mcp/merchant` | Herramientas, prompts y recursos del comercio (JSON-RPC) |
 
-**Endpoints OAuth** (solo si está configurado el servidor de autorización):
+**Endpoints OAuth:**
+
 | Ruta | Descripción |
 |------|-------------|
 | `/.well-known/oauth-authorization-server` | Metadata del servidor de autorización |
 | `/.well-known/oauth-protected-resource` | Metadata del recurso protegido |
 | `/register` | Registro dinámico de clientes (DCR) |
 | `/authorize` | Inicio del flujo de autorización |
-| `/token` | Intercambio de código / refresh por access token |
-| `/revoke` | Revocación de refresh token |
+| `/token` | Intercambio de código o refresh por access token |
+| `/revoke` | Revocación de tokens |
 
 También hay un endpoint público de descubrimiento para agentes:
 `GET /.well-known/mcp/server-card.json`.
 
-**Autenticación de cada request:** se envía un token Bearer en el header
-`Authorization`. Si OAuth está configurado, se valida el JWT propio (HS256) y se
-verifican los scopes; si no, se valida un JWT de Supabase (modo compatibilidad,
-sin control de scopes). Un token sin permiso para una herramienta recibe un error
-MCP, nunca un 500.
+La versión actual del servidor es **1.0.0**.
 
-## 7. Límites de uso
+## 8. Límites de uso
 
-El servidor aplica límites por usuario:
+El servidor aplica **60 requests por minuto por usuario** sobre todas las llamadas
+MCP. Al superarlo, la respuesta es **HTTP 429** con el header `Retry-After` (en
+segundos) y un error JSON-RPC.
 
-- **RPM general**: tope de requests por minuto sobre todas las llamadas MCP.
-- **Cuota diaria de LLM**: tope diario adicional para herramientas que invocan un
-  LLM. Hoy ninguna herramienta de comercio la consume.
+## Soporte
 
-Al superar un límite, la respuesta es **HTTP 429** con header `Retry-After` y un
-error JSON-RPC indicando cuánto esperar.
+Para consultas técnicas, escribinos a [hello@gastuki.ai](mailto:hello@gastuki.ai).

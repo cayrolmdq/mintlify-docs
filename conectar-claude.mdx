@@ -1,0 +1,146 @@
+---
+title: "Conectá Gastuki a Claude"
+sidebarTitle: "Conectar a Claude"
+description: "Conectá tu comercio de Gastuki a Claude para consultar reportes y, si sos el dueño, hacer cambios en tus sellos y cupones conversando. Paso a paso, permisos y solución de problemas."
+icon: "plug"
+---
+
+**Con el conector de Gastuki, Claude puede ver los datos de tu comercio y responderte en lenguaje natural.** Le preguntás *"¿cómo vengo este mes?"* o *"¿quién dejó de venir?"* y Claude consulta tus reportes por vos. Si sos el dueño y lo autorizás, también puede sellar, canjear premios y crear o pausar cupones y programas de sellos.
+
+No compartís tu contraseña con Claude: el ingreso se hace en la web de Gastuki y vos elegís qué permisos darle.
+
+<Note>
+  Necesitás una cuenta de Gastuki con un comercio activo y una cuenta de Claude. Si tu usuario está asociado a más de un comercio, por ahora el conector no te deja elegir uno: escribinos a [hello@gastuki.ai](mailto:hello@gastuki.ai).
+</Note>
+
+## ¿Cómo lo conecto?
+
+La dirección del conector es:
+
+```text
+https://api.gastuki.ai/mcp/merchant
+```
+
+<Tabs>
+  <Tab title="claude.ai y Claude Desktop">
+    <Steps>
+      <Step title="Abrí los conectores">
+        En Claude, andá a **Settings → Connectors**.
+      </Step>
+      <Step title="Agregá el conector">
+        Tocá **Add custom connector**, poné el nombre que quieras (por ejemplo, *Gastuki*) y pegá la dirección de arriba. Cuando Gastuki esté listado en el directorio de conectores de Claude, también lo vas a poder buscar ahí por su nombre y conectar con un clic.
+      </Step>
+      <Step title="Iniciá sesión y elegí los permisos">
+        Claude te lleva a la web de Gastuki. Ingresá con tu usuario y marcá los permisos que querés darle (los explicamos abajo).
+      </Step>
+      <Step title="Aprobá y volvé a Claude">
+        Al aprobar volvés a Claude y el conector queda activo. Abrí una conversación nueva y probá con una pregunta.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Claude Code">
+    <Steps>
+      <Step title="Agregá el servidor">
+        En tu terminal:
+
+        ```bash
+        claude mcp add --transport http gastuki https://api.gastuki.ai/mcp/merchant
+        ```
+      </Step>
+      <Step title="Autenticate">
+        Dentro de Claude Code escribí `/mcp`, elegí **gastuki** y seguí el enlace para iniciar sesión y aprobar los permisos en la web de Gastuki.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+## ¿Qué permisos te pide la pantalla de aprobación?
+
+Antes de conectar, Gastuki te muestra una pantalla con casillas. **Solo se le da a Claude lo que dejás marcado.**
+
+| Casilla | Qué permite | Quién puede darla |
+|---------|-------------|-------------------|
+| **Ver datos de tu comercio** (`merchant:read`) | Acceso básico: ver tu perfil y la configuración de tus cupones, sellos y ruleta. Siempre va marcada. | Dueño y administradores |
+| **Ver reportes e insights de clientes** (`merchant:reports:read`) | Consultar reportes, buscar clientes, ver el uso de tu plan y la revisión operativa. Viene marcada. | Dueño y administradores |
+| **Hacer cambios** (`merchant:write`) | Sellar, canjear premios, crear y editar cupones y programas de sellos. **Viene sin marcar.** | Solo el dueño |
+
+Algunas cosas para tener en cuenta:
+
+- **Escribir es solo para el dueño.** Si sos administrador, la casilla de cambios no se te da y Claude solo puede leer.
+- La pantalla te muestra **a qué sitio vas a volver** al aprobar (por ejemplo, `claude.ai`). Si no reconocés ese sitio, no apruebes.
+- Claude te pide confirmación antes de acciones que no se pueden deshacer, como canjear un premio.
+- Si más adelante querés cambiar los permisos, desconectá el conector y volvelo a conectar marcando otras casillas.
+
+## Ejemplos de lo que le podés pedir
+
+Estas son frases reales con las que probamos el conector. Funcionan tal cual:
+
+**Para consultar** (alcanza con las dos primeras casillas)
+
+- *"¿Cómo vengo este mes?"*
+- *"¿Quién dejó de venir últimamente?"*
+- *"¿Qué cupones vencen esta semana?"*
+- *"¿Cuántos créditos de WhatsApp me quedan?"*
+- *"¿Qué QR me trae más clientes?"*
+- *"Buscame a Ana y decime cuántos sellos tiene."*
+- *"¿Cómo me están funcionando los sellos en los últimos 3 meses?"*
+
+**Para hacer cambios** (necesitás ser el dueño y haber marcado **Hacer cambios**)
+
+- *"Sellale 2 a Juan."*
+- *"Canjeá el código ABC123."*
+- *"Pausá el cupón de verano."*
+- *"Creá un programa de 8 sellos con café gratis."*
+- *"Creá un cupón NAVIDAD25 de 10% de descuento, válido hasta el 31 de diciembre de 2026."*
+
+<Tip>
+  Cuando le pedís sellar a un cliente, Gastuki le manda un mensaje de WhatsApp y consume **1 crédito de WhatsApp** de tu comercio, igual que cuando sellás desde la app. Claude te pide confirmar el cliente antes de hacerlo.
+</Tip>
+
+## ¿Cómo me desconecto o revoco el acceso?
+
+Podés cortar el acceso cuando quieras:
+
+1. En Claude, andá a **Settings → Connectors**, buscá **Gastuki** y tocá **Disconnect** (o eliminalo). Esto revoca el acceso de Claude a tu comercio. En Claude Code, usá `/mcp` o `claude mcp remove gastuki`.
+2. Si querés que lo revoquemos nosotros, o creés que alguien más tuvo acceso, escribinos a [hello@gastuki.ai](mailto:hello@gastuki.ai) y lo cortamos.
+
+Los accesos se renuevan solos mientras uses el conector y vencen si dejás de usarlo (unos 30 días sin actividad). Para volver a darle acceso, repetí los pasos de conexión.
+
+## ¿Algo no funciona?
+
+<AccordionGroup>
+  <Accordion title="Claude me dice que solo el dueño puede hacer cambios">
+    Los cambios (sellar, canjear, crear o editar cupones y programas) solo los puede hacer el **dueño** del comercio. Si sos administrador, Claude puede consultar reportes pero no modificar nada. Pedile al dueño que lo haga, o usá la app.
+  </Accordion>
+  <Accordion title="Claude dice que el conector no tiene permiso para hacer cambios">
+    Al conectar no marcaste **Hacer cambios**, que viene sin marcar. Desconectá el conector y volvelo a conectar marcando esa casilla (solo disponible para el dueño).
+  </Accordion>
+  <Accordion title="No me deja crear un programa de sellos: límite del plan">
+    Tu plan limita cuántos programas de sellos pueden estar activos a la vez (normalmente uno). Pausá el que está activo y volvé a intentar, o mirá tu plan en la app. Podés preguntarle a Claude *"¿puedo crear otro programa?"* para ver los límites y el uso de tu plan.
+  </Accordion>
+  <Accordion title="Error 429: demasiadas solicitudes">
+    El conector admite hasta **60 solicitudes por minuto** por usuario. Si lo superás, esperá unos segundos y probá de nuevo; la respuesta indica cuánto esperar.
+  </Accordion>
+  <Accordion title="Dice que tu usuario está asociado a más de un comercio">
+    Por ahora el conector no permite elegir entre varios comercios. Escribinos a [hello@gastuki.ai](mailto:hello@gastuki.ai) y lo resolvemos.
+  </Accordion>
+  <Accordion title="El conector me pide iniciar sesión otra vez o dice que el token venció">
+    Desconectalo y volvelo a conectar. Es normal si pasó mucho tiempo sin usarlo.
+  </Accordion>
+  <Accordion title="Los cambios no están disponibles en este momento">
+    Gastuki puede apagar temporalmente los cambios desde Claude. Mientras tanto, hacelos desde la app. Las consultas siguen funcionando.
+  </Accordion>
+</AccordionGroup>
+
+## Soporte
+
+Si algo no sale como esperás, escribinos a [hello@gastuki.ai](mailto:hello@gastuki.ai). Si Claude te muestra un error con un código, pasanos ese código y lo encontramos rápido.
+
+<CardGroup cols={2}>
+  <Card title="Reportes y analítica" icon="chart-line" href="/analitica-de-clientes">
+    Qué datos de tu negocio podés consultar.
+  </Card>
+  <Card title="Detalles técnicos del MCP" icon="code" href="/mcp">
+    Herramientas, permisos y contrato de errores, para desarrolladores.
+  </Card>
+</CardGroup>
